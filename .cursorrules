@@ -1,0 +1,144 @@
+```markdown
+# TurbineSense — .cursorrules
+
+## Project Context
+Real-time SCADA data streams into a FastAPI backend, an XGBoost+SHAP model produces
+fault scores, and a Three.js frontend renders a live 3D wind turbine simulation that
+colorizes components by predicted failure risk.
+
+---
+
+## Tech Stack
+| Layer     | Stack                                              |
+|-----------|----------------------------------------------------|
+| Frontend  | Vite · React · TypeScript · Three.js · Tailwind CSS |
+| Backend   | Python · FastAPI · WebSockets · Pydantic           |
+| Veri / AI | Python · XGBoost · SHAP · pandas · scikit-learn   |
+
+---
+
+## Architecture Constraints
+
+### Frontend
+- Only responsible for visualization and user interaction. Zero business logic.
+- Receives data exclusively via WebSocket. Never calls REST endpoints for live data.
+- Drives color/state purely from `fault_score` and `shap` values in the incoming JSON.
+- No ML logic, no data transformation beyond display formatting.
+
+### Backend
+- Acts as a stream orchestrator only. Does not train models or compute SHAP.
+- Reads the pre-split test dataset chronologically; simulates at `1 day = 1 minute`.
+- Calls AI layer's `predict()` function; packages result into the canonical JSON schema.
+- Manages WebSocket connections via `ConnectionManager`; broadcasts to all active clients.
+
+### Veri / AI
+- Owns all ML logic: data splitting, feature engineering, training, SHAP computation.
+- Exposes a single callable interface to Backend: `predict(row: pd.Series) -> PredictionResult`.
+- Data split is strictly chronological (70 train / 10 val / 20 test). No shuffle. Ever.
+- SHAP values are computed per inference call and returned alongside `fault_score`.
+
+### Cross-layer Rules
+- The canonical WebSocket message schema is the single source of truth. Never mutate it
+  without updating `API_CONTRACT.md` and the Pydantic model simultaneously.
+- `component` field values (`gearbox`, `generator`, `rotor`, `tower`) are defined by the
+  Frontend mesh hierarchy. AI and Backend must use exactly these strings.
+- Color thresholds live in the Frontend only: `< 0.5` green · `0.5–0.8` orange · `> 0.8` red.
+
+---
+
+## Directory Structure
+```
+turbinesense/
+├── frontend/
+│   ├── src/
+│   │   ├── scene/          # Three.js scene, camera, lights, renderer
+│   │   ├── components/     # React UI components (panels, controls, overlays)
+│   │   ├── hooks/          # Custom React hooks (useWebSocket, useSimulation)
+│   │   ├── types/          # TypeScript interfaces and enums (canonical types)
+│   │   ├── utils/          # Pure display/format helpers only
+│   │   └── constants/      # TURBINE_PARTS, color thresholds, ws URL
+│   └── public/
+│       └── models/         # GLB/OBJ turbine assets
+├── backend/
+│   └── app/
+│       ├── routers/        # FastAPI route definitions (ws, health)
+│       ├── services/       # StreamService, ConnectionManager, SimulationClock
+│       ├── models/         # Pydantic schemas (TurbineMessage, SensorReading)
+│       └── core/           # Config (Settings via pydantic-settings), logging
+├── ai/
+│   ├── src/
+│   │   ├── data/           # split.py, clean.py, feature_engineering.py
+│   │   ├── train/          # train.py, evaluate.py, hyperparameter configs
+│   │   └── inference/      # predict.py (the single public interface)
+│   ├── models/             # Serialized artifacts (.pkl, versioned)
+│   └── notebooks/          # EDA and analysis only — never imported by src/
+└── docs/
+    ├── API_CONTRACT.md
+    ├── ADR/
+    ├── data_quality_report.md
+    └── feature_list.md
+```
+
+---
+
+## Canonical WebSocket Message Schema
+```json
+{
+  "turbine_id": "T01",
+  "timestamp": "2024-03-15T14:20:00",
+  "fault_score": 0.83,
+  "component": "gearbox",
+  "sensors": [
+    { "name": "Gearbox Temp", "value": 87.4, "unit": "°C", "shap": 0.41 }
+  ]
+}
+```
+- `shap` is `null` until SHAP layer is integrated. Never omit the key.
+- `sensors` array is sorted descending by `shap` value. Backend enforces this.
+- `component` is the single highest-risk part. One string, not an array.
+
+---
+
+## AI Behavior & Coding Standards
+
+### Output Rules
+- Never rewrite an entire file. Output only the changed function, class, or block.
+- Always specify the exact file path as a comment on the first line of every snippet.
+- If a change requires edits in multiple files, list all affected files before any code.
+- Do not add TODO comments. Either implement it or explicitly flag it as out of scope.
+- No yapping. No preamble. No "Sure, here's the code" filler. Code first, brief note after
+  if genuinely needed.
+
+### TypeScript (Frontend)
+- Every WebSocket payload must be typed via interfaces in `src/types/`. No `any`. No `unknown`
+  unless immediately narrowed.
+- Three.js mesh access always goes through `TURBINE_PARTS` constant. No hardcoded string IDs
+  anywhere else in the codebase.
+- React state for simulation data lives in a custom hook, not in component bodies.
+- Tailwind only for layout and spacing. Three.js `MeshStandardMaterial` handles 3D coloring.
+- Use `const` arrow functions for components. No class components.
+
+### Python — Backend
+- Every request/response model must have a corresponding Pydantic schema in `app/models/`.
+- All configuration values come from `Settings` (pydantic-settings). No hardcoded strings or
+  numbers in route or service files.
+- `ConnectionManager` is a singleton. Do not instantiate it inside route handlers.
+- Type-hint every function signature. Return types are mandatory, not optional.
+- Raise `HTTPException` for REST errors. For WebSocket errors, send a structured JSON error
+  frame before closing.
+
+### Python — Veri / AI
+- `notebooks/` is read-only analysis territory. Production logic lives in `src/` only.
+- `predict.py` is the only file Backend may import. Keep its public API stable.
+- The train/test split must always be done via `split.py`. Inline splitting in notebooks
+  is for exploration only and must never be committed as canonical.
+- Never fit any scaler, encoder, or imputer on validation or test data.
+- SHAP `TreeExplainer` is initialized once at startup, not per inference call.
+
+### General
+- No commented-out code in commits. Delete it.
+- No print statements in `src/` or `app/`. Use the configured logger.
+- Functions do one thing. If a docstring needs more than one sentence, split the function.
+- Imports are grouped: stdlib → third-party → internal. One blank line between groups.
+- Branch naming: `feature/<role>/<short-description>` (e.g. `feature/fe/turbine-color-system`).
+```
